@@ -19,6 +19,7 @@ void LivePlay::reached_as(const consoles::DeviceUid& device_uid) {
 auto LivePlay::streams_over(platform::PlatformFactory& host,
                             std::shared_ptr<platform::NetworkProvider> network)
     -> platform::PlatformFactory& {
+  ear_.emplace(host.network(), host.threading(), host.clock());
   if (!network) return host;
   home_network_ = consoles::HomeNetwork{network};
   return stream_platform_.emplace(host, std::move(network));
@@ -83,6 +84,20 @@ auto LivePlay::on_paired(consoles::PairedConsole paired)
 auto LivePlay::wake_console() -> bool {
   if (scripted_wake_) return scripted_wake_();
   return console_ && console_->wake(*player_, home_network_).has_value();
+}
+
+auto LivePlay::hear_console() -> Heard {
+  using Ear = consoles::usecases::WakingEar;
+  if (scripted_wake_ || !console_ || !ear_) return Heard::nothing;
+  switch (ear_->listen(*console_, *player_, home_network_)) {
+    case Ear::Heard::resting:
+      return Heard::waking;
+    case Ear::Heard::ready:
+      return Heard::ready;
+    case Ear::Heard::nothing:
+      break;
+  }
+  return Heard::nothing;
 }
 
 auto LivePlay::leaving() const noexcept -> bool {

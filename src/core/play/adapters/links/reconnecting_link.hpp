@@ -262,6 +262,20 @@ class ReconnectingLink final : public Link, private LinkEventSink {
     ///
     /// @return `true` when it was woken; `false` gives up.
     virtual auto wake_console() -> bool = 0;
+    /// @brief What a woken console last said about itself.
+    enum class Heard : std::uint8_t {
+      /// @brief Nothing; the link can only try and see.
+      nothing,
+      /// @brief It is still in rest mode or starting up.
+      waking,
+      /// @brief It is ready for a session.
+      ready,
+    };
+    /// @brief Listens for the console the link woke; called on every step of a
+    /// rest that follows a wake, so it must not block.
+    ///
+    /// @return What it last said; Heard::nothing unless overridden.
+    virtual auto hear_console() -> Heard { return Heard::nothing; }
     /// @brief Reports whether the player is leaving, so failures are not
     /// retried.
     ///
@@ -541,6 +555,24 @@ class ReconnectingLink final : public Link, private LinkEventSink {
   /// @brief When this link first woke the console, in monotonic
   /// microseconds; empty until it does.
   std::optional<std::uint64_t> woken_at_us_{};
+  /// @brief Decides whether the next attempt may open now.
+  ///
+  /// While a console this link woke says it is still waking, the next attempt
+  /// is held, for as long as StartPolicy::keeps_waiting allows: trying it
+  /// could only fail. It opens the moment the console says it is ready. A
+  /// console that says nothing gets the plain rest between attempts, and so
+  /// does one whose ready announcement was already acted on.
+  ///
+  /// @return `true` to open the next attempt.
+  auto rested() -> bool;
+
+  /// @brief Whether the console said it was ready and an attempt was opened for
+  /// it.
+  bool heard_ready_{};
+  /// @brief Whether the next attempt is held for a console still waking.
+  bool held_for_console_{};
+  /// @brief How often a waking console is listened for.
+  static constexpr std::chrono::milliseconds listen_step{100};
   /// @brief When the rest before the next attempt ends.
   timing::Deadline rest_over_;
   /// @brief The last parked attempt's diagnostics.

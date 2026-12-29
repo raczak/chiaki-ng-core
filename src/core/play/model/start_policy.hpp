@@ -243,6 +243,14 @@ class StartPolicy {
   /// @return StartPolicy::home_attempts less one at home, keeping a home
   ///     stream's tries as before; StartPolicy::reconnect_attempts otherwise.
   static auto run_attempts(Where where) noexcept -> std::uint32_t;
+  /// @brief Reports whether a console this start woke may still be waited for.
+  ///
+  /// @param waking_for How long ago it was woken.
+  /// @return `true` until the waking wait is over.
+  auto keeps_waiting(std::chrono::microseconds waking_for) const noexcept
+      -> bool {
+    return waking_for < waking_wait_;
+  }
   /// @brief Reads the number of the current attempt.
   ///
   /// @return 1 for the first attempt, counting up with each retry, handover

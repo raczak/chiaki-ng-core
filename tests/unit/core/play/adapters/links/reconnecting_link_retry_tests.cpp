@@ -89,6 +89,55 @@ TEST_F(ReconnectingLinkRetry, WaitsForAWokenConsoleThatRefusesTheSession) {
   EXPECT_EQ(rig().sink().failures(), 1U);
 }
 
+TEST_F(ReconnectingLinkRetry, HoldsTheNextAttemptWhileTheConsoleSaysItWakes) {
+  using Heard = play::ReconnectingLink::Watcher::Heard;
+  rig().watcher().says(Heard::waking);
+  for (int second = 1; second < 30; ++second) {
+    rig().clock().advance(std::chrono::seconds{1});
+    ASSERT_TRUE(rig().link().pump_once());
+  }
+  EXPECT_EQ(rig().script().opened(), 1U);
+  EXPECT_EQ(rig().link().state(), rp::StreamState::establishing_route);
+  rig().watcher().says(Heard::ready);
+  EXPECT_TRUE(rig().link().pump_once());
+  EXPECT_EQ(rig().script().opened(), 2U);
+}
+
+TEST_F(ReconnectingLinkRetry, OpensAtOnceWhenTheConsoleSaysItIsReady) {
+  using Heard = play::ReconnectingLink::Watcher::Heard;
+  rig().watcher().says(Heard::ready);
+  rig().clock().advance(std::chrono::milliseconds{1});
+  EXPECT_TRUE(rig().link().pump_once());
+  EXPECT_EQ(rig().script().opened(), 2U);
+}
+
+TEST_F(ReconnectingLinkRetry, RestsBetweenAttemptsOnceTheConsoleWasReady) {
+  using Heard = play::ReconnectingLink::Watcher::Heard;
+  rig().watcher().says(Heard::ready);
+  ASSERT_TRUE(rig().link().pump_once());
+  rig().current().fail(rp::StreamError::session_init_refused);
+  ASSERT_TRUE(rig().link().pump_once());
+  const auto listened = rig().watcher().listened();
+  EXPECT_TRUE(rig().link().pump_once());
+  EXPECT_EQ(rig().script().opened(), 2U);
+  rig().clock().advance(play::StartPolicy::rest_between_attempts);
+  EXPECT_TRUE(rig().link().pump_once());
+  EXPECT_EQ(rig().script().opened(), 3U);
+  EXPECT_EQ(rig().watcher().listened(), listened);
+}
+
+TEST_F(ReconnectingLinkRetry, TriesAnywayOnceTheWakingWaitIsOver) {
+  using Heard = play::ReconnectingLink::Watcher::Heard;
+  rig().watcher().says(Heard::waking);
+  rig().clock().advance(play::StartPolicy::default_waking_wait -
+                        std::chrono::seconds{1});
+  ASSERT_TRUE(rig().link().pump_once());
+  EXPECT_EQ(rig().script().opened(), 1U);
+  rig().clock().advance(std::chrono::seconds{1});
+  ASSERT_TRUE(rig().link().pump_once());
+  EXPECT_EQ(rig().script().opened(), 2U);
+}
+
 TEST_F(ReconnectingLinkRetry, ReconnectsWithoutWakingAfterAStreamFails) {
   rig().clock().advance(play::StartPolicy::rest_between_attempts);
   ASSERT_TRUE(rig().link().pump_once());

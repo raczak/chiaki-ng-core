@@ -8,6 +8,7 @@
 #include "libchiaking/detail/play/session.hpp"
 #include "libchiaking/platform/diagnostics/provider.hpp"
 #include "src/core/consoles/paired_play.hpp"
+#include "src/core/consoles/usecases/waking_ear.hpp"
 #include "src/core/play/adapters/cloud_launch/cloud_launch_core.hpp"
 #include "src/core/play/adapters/links/internet/internet_start.hpp"
 #include "src/core/play/adapters/links/reconnecting_link.hpp"
@@ -159,6 +160,12 @@ class LivePlay final : private Session::Core::LinkReports,
   /// @return The scripted waker's answer when one is set; otherwise whether the
   ///     console accepted the wake; `false` without a console.
   auto wake_console() -> bool override;
+  /// @brief Listens for the console that was woken, on the stream's own network
+  /// provider when it has one.
+  ///
+  /// @return What it last said; Heard::nothing without a console or before
+  ///     LivePlay::streams_over.
+  auto hear_console() -> Heard override;
   /// @brief Reports whether the player is leaving, so the link stops retrying.
   ///
   /// @return `true` once the session is in SessionState::leaving.
@@ -193,6 +200,9 @@ class LivePlay final : private Session::Core::LinkReports,
   /// @brief The stream's own network provider, which wakes go through;
   /// default for the platform's.
   consoles::HomeNetwork home_network_;
+  /// @brief Listens for the console once it is woken; set by
+  /// LivePlay::streams_over. Declared before the session, whose thread uses it.
+  std::optional<consoles::usecases::WakingEar> ear_;
   /// @brief The seated core, owned by LivePlay::session_; null until seated.
   Session::Core* core_{};
   /// @brief The cloud launch of a cloud start, owned by its link; null

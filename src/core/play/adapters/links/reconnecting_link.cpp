@@ -256,16 +256,40 @@ auto ReconnectingLink::pump_once() -> Result {
   if (!between_attempts())
     return unexpected(net::protocol::remote_play::StreamError::invalid_state);
   if (stop_.stop_requested()) return halted();
-  if (!rest_over_.expired(clock_)) return {};
+  if (!rested()) return {};
   return open_next();
+}
+
+auto ReconnectingLink::rested() -> bool {
+  held_for_console_ = false;
+  if (!woken_at_us_ || progress_.played() || heard_ready_)
+    return rest_over_.expired(clock_);
+  const auto now = clock_.now_microseconds();
+  const auto waking_for = std::chrono::microseconds{
+      now >= *woken_at_us_ ? now - *woken_at_us_ : 0};
+  switch (watcher_.hear_console()) {
+    case Watcher::Heard::ready:
+      heard_ready_ = true;
+      return true;
+    case Watcher::Heard::waking:
+      held_for_console_ = policy_.keeps_waiting(waking_for);
+      return !held_for_console_ && rest_over_.expired(clock_);
+    case Watcher::Heard::nothing:
+      break;
+  }
+  return rest_over_.expired(clock_);
 }
 
 auto ReconnectingLink::wait(std::chrono::milliseconds timeout) -> Result {
   if (link_) return link_->wait(timeout);
   if (!between_attempts() || timeout.count() <= 0) return {};
-  const auto remaining = std::chrono::floor<std::chrono::milliseconds>(
+  auto remaining = std::chrono::floor<std::chrono::milliseconds>(
       rest_over_.remaining(timing::Deadline::now(clock_))
           .value_or(timing::Deadline::Duration{}));
+  if (held_for_console_)
+    remaining = listen_step;
+  else if (woken_at_us_ && !progress_.played() && !heard_ready_)
+    remaining = std::min(remaining, listen_step);
   platform::Lock lock(mutex_);
   static_cast<void>(woken_.wait_for(
       lock,

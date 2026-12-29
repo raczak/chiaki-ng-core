@@ -126,6 +126,10 @@ class Watcher final : public libchiaking::play::ReconnectingLink::Watcher {
     ++wakes_;
     return wakes_succeed_;
   }
+  auto hear_console() -> Heard override {
+    ++listened_;
+    return heard_;
+  }
   auto leaving() const noexcept -> bool override { return false; }
   void trying_again(std::uint32_t attempt, bool woke, bool reconnecting,
                     const libchiaking::play::StartPolicy::Failure& failure,
@@ -135,12 +139,16 @@ class Watcher final : public libchiaking::play::ReconnectingLink::Watcher {
   }
 
   void refuse_to_wake() { wakes_succeed_ = false; }
+  void says(Heard heard) { heard_ = heard; }
+  auto listened() const -> unsigned { return listened_; }
   auto wakes() const -> unsigned { return wakes_; }
   auto tries() const -> const std::vector<Try>& { return tries_; }
 
  private:
   unsigned wakes_{};
   bool wakes_succeed_{true};
+  Heard heard_{Heard::nothing};
+  unsigned listened_{};
   std::vector<Try> tries_;
 };
 
