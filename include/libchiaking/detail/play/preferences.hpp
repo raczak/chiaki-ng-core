@@ -1055,6 +1055,11 @@ struct Preferences {
   /// connected again automatically, up to three times, instead of ending;
   /// used by Play::start_on_console and Play::start_over_internet.
   bool reconnect_after_drop{true};
+  /// @brief How long a home start keeps trying a console it had to wake,
+  /// counted from the wake; used by Play::start_on_console. A console can
+  /// take longer to leave rest mode than the usual tries last, and zero
+  /// leaves only those.
+  std::chrono::seconds waking_wait{60};
 
   /// @brief Compares every part.
   friend auto operator==(const Preferences&, const Preferences&) noexcept

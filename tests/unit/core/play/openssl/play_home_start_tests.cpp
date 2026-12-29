@@ -43,12 +43,13 @@ class PlayHomeStartAgainstARefusingConsole : public ::testing::Test {
         [&] { return session->state() == SessionState::ended; }));
     outcome_ = session->wait_until_ended();
     console_.serve();
-    for (std::uint32_t counted = 1; counted < play::StartPolicy::home_attempts;
-         ++counted)
+    progress_ = home_.events.progress();
+    for (const auto& step : progress_)
+      last_attempt_ = std::max(last_attempt_, step.attempt);
+    for (std::uint32_t counted = 1; counted < last_attempt_; ++counted)
       if (counted == 1 ||
           (counted - 1) % play::StartPolicy::refused_wake_every == 0)
         waking_attempts_.push_back(counted + 1);
-    progress_ = home_.events.progress();
   }
 
   Household home_;
@@ -56,6 +57,7 @@ class PlayHomeStartAgainstARefusingConsole : public ::testing::Test {
                        FakeConsole::Identity{
                            .hardware_id = std::string{Household::living_room}}};
   std::optional<play::Outcome> outcome_;
+  std::uint32_t last_attempt_{};
   std::vector<std::uint32_t> waking_attempts_;
   std::vector<play::ConnectProgress> progress_;
 };
@@ -110,13 +112,16 @@ TEST_F(PlayHomeStartAgainstARefusingConsole,
   }
 }
 
-TEST_F(PlayHomeStartAgainstARefusingConsole, CountsItsAttemptsUpToThePolicy) {
+TEST_F(PlayHomeStartAgainstARefusingConsole,
+       KeepsTryingPastTheCountedAttemptsWhileItWakes) {
   std::uint32_t last_attempt = 0;
   for (const auto& step : progress_) {
     EXPECT_GE(step.attempt, last_attempt);
     last_attempt = step.attempt;
   }
-  EXPECT_EQ(last_attempt, play::StartPolicy::home_attempts);
+  EXPECT_GT(last_attempt, play::StartPolicy::home_attempts);
+  EXPECT_LE(last_attempt, 1U + play::StartPolicy::default_waking_wait /
+                                   play::StartPolicy::rest_between_attempts);
   EXPECT_GE(progress_.size(), play::StartPolicy::home_attempts - 1);
 }
 

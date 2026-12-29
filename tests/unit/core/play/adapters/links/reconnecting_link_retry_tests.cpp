@@ -67,6 +67,28 @@ TEST_F(ReconnectingLinkRetry, OpensTheNextAttemptOnceTheRestIsOver) {
   EXPECT_EQ(rig().link().state(), rp::StreamState::establishing_route);
 }
 
+TEST_F(ReconnectingLinkRetry, WaitsForAWokenConsoleThatRefusesTheSession) {
+  const auto refuse_after_a_rest = [this] {
+    rig().clock().advance(play::StartPolicy::rest_between_attempts);
+    ASSERT_TRUE(rig().link().pump_once());
+    rig().current().fail(rp::StreamError::session_init_refused);
+    ASSERT_TRUE(rig().link().pump_once());
+  };
+  const auto rests =
+      static_cast<std::uint32_t>(play::StartPolicy::default_waking_wait /
+                                 play::StartPolicy::rest_between_attempts);
+  for (std::uint32_t rest = 1; rest < rests; ++rest) {
+    SCOPED_TRACE(rest);
+    refuse_after_a_rest();
+    EXPECT_EQ(rig().sink().failures(), 0U);
+  }
+  EXPECT_EQ(rig().watcher().tries().size(), rests);
+  EXPECT_EQ(rig().watcher().wakes(), 1U);
+  refuse_after_a_rest();
+  EXPECT_EQ(rig().watcher().tries().size(), rests);
+  EXPECT_EQ(rig().sink().failures(), 1U);
+}
+
 TEST_F(ReconnectingLinkRetry, ReconnectsWithoutWakingAfterAStreamFails) {
   rig().clock().advance(play::StartPolicy::rest_between_attempts);
   ASSERT_TRUE(rig().link().pump_once());

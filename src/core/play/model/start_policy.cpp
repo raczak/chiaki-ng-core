@@ -126,6 +126,16 @@ auto StartPolicy::waiting_for_network(const Failure& failure) noexcept -> bool {
   return failure.offline_for && *failure.offline_for < offline_wait;
 }
 
+auto StartPolicy::waiting_for_console(Where where, const Failure& failure,
+                                      std::chrono::seconds waking_wait) noexcept
+    -> bool {
+  if (where != Where::home || !failure.waking_for ||
+      *failure.waking_for >= waking_wait || ended_on_purpose(failure))
+    return false;
+  return failure.cause == EndReason::Cause::session_request_refused ||
+         worth_another_try(where, failure);
+}
+
 auto StartPolicy::dropped(const Failure& failure) noexcept -> bool {
   using Cause = EndReason::Cause;
   if (failure.left) return false;
@@ -169,8 +179,9 @@ auto StartPolicy::after(const Failure& failure) noexcept -> Next {
     return Next::try_again;
   }
   const auto counted = attempt_ - handover_used_;
-  if (lifecycle_.finished() || !worth_another_try(where_, failure) ||
-      counted >= attempts(where_)) {
+  if (lifecycle_.finished() ||
+      (!waiting_for_console(where_, failure, waking_wait_) &&
+       (!worth_another_try(where_, failure) || counted >= attempts(where_)))) {
     lifecycle_.give_up();
     return Next::give_up;
   }

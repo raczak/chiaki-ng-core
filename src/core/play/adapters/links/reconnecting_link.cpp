@@ -54,13 +54,14 @@ ReconnectingLink::ReconnectingLink(Where where, Opener opener,
                                    const platform::ClockProvider& clock,
                                    platform::ThreadingProvider& threading,
                                    Watcher& watcher, ConsoleHandover handover,
-                                   bool reconnect)
+                                   bool reconnect,
+                                   std::chrono::seconds waking_wait)
     : Link(Venue::of(where, std::nullopt)),
       opener_(std::move(opener)),
       stop_(std::move(stop)),
       clock_(clock),
       watcher_(watcher),
-      policy_(where, handover, reconnect),
+      policy_(where, handover, reconnect, waking_wait),
       mutex_(threading),
       woken_(threading, clock) {}
 
@@ -180,6 +181,8 @@ auto ReconnectingLink::settled(Result result) -> Result {
   if (const auto trouble = link_->diagnostics().network_trouble_us;
       trouble && now >= *trouble)
     failure.since_trouble = std::chrono::microseconds{now - *trouble};
+  if (woken_at_us_ && !progress_.played() && now >= *woken_at_us_)
+    failure.waking_for = std::chrono::microseconds{now - *woken_at_us_};
   const auto next = policy_.after(failure);
   const bool waking = next == StartPolicy::Next::wake_then_try_again;
   if (next == StartPolicy::Next::give_up ||
@@ -187,6 +190,7 @@ auto ReconnectingLink::settled(Result result) -> Result {
     conclude();
     return result;
   }
+  if (waking && !woken_at_us_) woken_at_us_ = now;
   held_.clear();
   retire();
   rest_over_ =

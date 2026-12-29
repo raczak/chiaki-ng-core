@@ -293,11 +293,13 @@ class ReconnectingLink final : public Link, private LinkEventSink {
   /// @param handover Whether a home start follows this client's own session
   ///     with the same console.
   /// @param reconnect Whether a drop after streaming is reconnected.
-  ReconnectingLink(Where where, Opener opener, platform::StopSource stop,
-                   const platform::ClockProvider& clock,
-                   platform::ThreadingProvider& threading, Watcher& watcher,
-                   ConsoleHandover handover = ConsoleHandover::fresh,
-                   bool reconnect = true);
+  /// @param waking_wait How long a home start keeps trying a console it woke.
+  ReconnectingLink(
+      Where where, Opener opener, platform::StopSource stop,
+      const platform::ClockProvider& clock,
+      platform::ThreadingProvider& threading, Watcher& watcher,
+      ConsoleHandover handover = ConsoleHandover::fresh, bool reconnect = true,
+      std::chrono::seconds waking_wait = StartPolicy::default_waking_wait);
   /// @brief Releases the current attempt.
   ~ReconnectingLink() override;
 
@@ -536,6 +538,9 @@ class ReconnectingLink final : public Link, private LinkEventSink {
   std::vector<net::protocol::remote_play::StreamEvent> held_;
   /// @brief The reconnection machine.
   reconnection::Progress progress_;
+  /// @brief When this link first woke the console, in monotonic
+  /// microseconds; empty until it does.
+  std::optional<std::uint64_t> woken_at_us_{};
   /// @brief When the rest before the next attempt ends.
   timing::Deadline rest_over_;
   /// @brief The last parked attempt's diagnostics.

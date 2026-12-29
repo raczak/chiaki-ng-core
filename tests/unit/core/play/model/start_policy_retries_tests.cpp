@@ -401,5 +401,101 @@ TEST_F(StartPolicyOffline, StillGivesUpOnWhatATryCannotFix) {
             Next::give_up);
 }
 
+static_assert(StartPolicy::default_waking_wait == std::chrono::seconds{60});
+
+class StartPolicyWaking : public StartPolicyRetries {
+ protected:
+  static auto waking(StartPolicy::Failure failure,
+                     std::chrono::microseconds waking_for)
+      -> StartPolicy::Failure {
+    failure.waking_for = waking_for;
+    return failure;
+  }
+
+  static auto woken_policy() -> StartPolicy {
+    StartPolicy policy{Where::home};
+    EXPECT_EQ(policy.after(failed(Cause::session_request_timeout)),
+              Next::wake_then_try_again);
+    return policy;
+  }
+
+  static constexpr std::chrono::microseconds just_before =
+      StartPolicy::default_waking_wait - std::chrono::microseconds{1};
+};
+
+TEST_F(StartPolicyWaking, KeepsTryingPastTheCountedAttemptsUntilTheWaitIsOver) {
+  auto policy = woken_policy();
+  const auto timeout = failed(Cause::session_request_timeout);
+  for (std::uint32_t attempt = 3; attempt <= StartPolicy::home_attempts + 10;
+       ++attempt) {
+    SCOPED_TRACE(attempt);
+    EXPECT_EQ(policy.after(waking(timeout, just_before)), Next::try_again);
+    EXPECT_EQ(policy.attempt(), attempt);
+  }
+  EXPECT_EQ(policy.after(waking(timeout, StartPolicy::default_waking_wait)),
+            Next::give_up);
+  EXPECT_EQ(policy.after(waking(timeout, just_before)), Next::give_up);
+}
+
+TEST_F(StartPolicyWaking, WaitsAsLongAsThePlayerChose) {
+  EXPECT_EQ(play::Preferences{}.waking_wait, StartPolicy::default_waking_wait);
+  const StartPolicy::Failure refusal{.cause = Cause::session_request_refused};
+  const auto after_waking = [&](std::chrono::seconds wait,
+                                std::chrono::seconds waking_for) {
+    StartPolicy policy{Where::home, play::ConsoleHandover::fresh, true, wait};
+    EXPECT_EQ(policy.after(failed(Cause::session_request_timeout)),
+              Next::wake_then_try_again);
+    return policy.after(waking(refusal, waking_for));
+  };
+  using std::chrono::seconds;
+  EXPECT_EQ(after_waking(seconds{120}, seconds{119}), Next::try_again);
+  EXPECT_EQ(after_waking(seconds{120}, seconds{120}), Next::give_up);
+  EXPECT_EQ(after_waking(seconds{30}, seconds{30}), Next::give_up);
+  EXPECT_EQ(after_waking(seconds{0}, seconds{0}), Next::give_up);
+}
+
+TEST_F(StartPolicyWaking, KeepsTheCountedAttemptsWhenTheyOutlastTheWait) {
+  auto policy = woken_policy();
+  const auto timeout = waking(failed(Cause::session_request_timeout),
+                              StartPolicy::default_waking_wait);
+  for (std::uint32_t attempt = 3; attempt <= StartPolicy::home_attempts;
+       ++attempt)
+    EXPECT_EQ(policy.after(timeout), Next::try_again);
+  EXPECT_EQ(policy.after(timeout), Next::give_up);
+}
+
+TEST_F(StartPolicyWaking, WaitsOutASessionRefusalOnlyFromAConsoleItWoke) {
+  for (const auto reason :
+       {Quit::session_request_unknown, Quit::remote_play_crashed}) {
+    SCOPED_TRACE(testing::PrintToString(reason));
+    const StartPolicy::Failure refusal{.cause = Cause::session_request_refused,
+                                       .quit = reason};
+    auto policy = woken_policy();
+    EXPECT_EQ(policy.after(waking(refusal, just_before)), Next::try_again);
+    EXPECT_EQ(policy.after(waking(refusal, StartPolicy::default_waking_wait)),
+              Next::give_up);
+    StartPolicy awake{Where::home};
+    EXPECT_EQ(awake.after(refusal), Next::give_up);
+  }
+}
+
+TEST_F(StartPolicyWaking, StillGivesUpOnWhatWaitingCannotFix) {
+  for (const auto cause :
+       {Cause::session_request_in_use, Cause::session_request_version_mismatch,
+        Cause::login_pin_rejected, Cause::pipeline_failed}) {
+    SCOPED_TRACE(testing::PrintToString(cause));
+    auto policy = woken_policy();
+    EXPECT_EQ(policy.after(waking(failed(cause), just_before)), Next::give_up);
+  }
+  auto left = woken_policy();
+  EXPECT_EQ(
+      left.after(waking({.cause = Cause::session_request_timeout, .left = true},
+                        just_before)),
+      Next::give_up);
+  EXPECT_FALSE(StartPolicy::waiting_for_console(
+      Where::internet, waking(failed(Cause::route_failed), just_before),
+      StartPolicy::default_waking_wait));
+}
+
 }  // namespace
 }  // namespace play_test

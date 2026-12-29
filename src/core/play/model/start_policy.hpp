@@ -59,6 +59,9 @@ class StartPolicy {
     /// empty when the attempt reached the network. An attempt without
     /// network never reached PSN or the console.
     std::optional<std::chrono::microseconds> offline_for{};
+    /// @brief How long before the failure this start first woke the console,
+    /// empty when it did not wake it or has streamed since.
+    std::optional<std::chrono::microseconds> waking_for{};
   };
 
   /// @brief What to do after a failed attempt.
@@ -105,6 +108,11 @@ class StartPolicy {
   /// network without counting those tries against
   /// StartPolicy::run_attempts, measured by Failure::offline_for.
   static constexpr std::chrono::seconds offline_wait{90};
+  /// @brief How long a home start keeps trying a console it woke unless told
+  /// otherwise, even past StartPolicy::home_attempts, measured by
+  /// Failure::waking_for: a console can take longer to leave rest mode than
+  /// the counted attempts last.
+  static constexpr std::chrono::seconds default_waking_wait{60};
 
   /// @brief Starts counting attempts of one start at the first attempt.
   ///
@@ -114,9 +122,12 @@ class StartPolicy {
   ///     StartPolicy::handover_attempts more tries while the console reports
   ///     Remote Play in use; ignored for the cloud.
   /// @param reconnect Whether a drop after streaming is reconnected.
-  explicit StartPolicy(Where where,
-                       ConsoleHandover handover = ConsoleHandover::fresh,
-                       bool reconnect = true) noexcept
+  /// @param waking_wait How long a home start keeps trying a console it woke;
+  ///     zero leaves only the counted attempts.
+  explicit StartPolicy(
+      Where where, ConsoleHandover handover = ConsoleHandover::fresh,
+      bool reconnect = true,
+      std::chrono::seconds waking_wait = default_waking_wait) noexcept
       : where_(where),
         handover_left_(where != Where::cloud &&
                                handover == ConsoleHandover::just_left
@@ -124,7 +135,8 @@ class StartPolicy {
                            : 0),
         reconnection_(reconnect && where != Where::cloud
                           ? Reconnection::allowed
-                          : Reconnection::refused) {}
+                          : Reconnection::refused),
+        waking_wait_(waking_wait) {}
 
   /// @brief Decides whether a start may begin at all.
   ///
@@ -160,6 +172,19 @@ class StartPolicy {
   /// @return `true` when the machine had been offline for less than
   ///     StartPolicy::offline_wait when the attempt failed.
   static auto waiting_for_network(const Failure& failure) noexcept -> bool;
+  /// @brief Whether a failed attempt found a console this start woke still
+  /// starting up.
+  ///
+  /// @param where Where the stream was started.
+  /// @param failure The failed attempt.
+  /// @param waking_wait How long a woken console is given.
+  /// @return `true` at home when the console was woken less than
+  ///     @p waking_wait before, and the failure is worth another
+  ///     try or the console refused the session request, which it can do until
+  ///     its Remote Play service is ready.
+  static auto waiting_for_console(Where where, const Failure& failure,
+                                  std::chrono::seconds waking_wait) noexcept
+      -> bool;
   /// @brief Reports whether a failure is the kind another attempt can fix.
   ///
   /// @param where Where the stream was started.
@@ -184,7 +209,8 @@ class StartPolicy {
   /// Once it gives up it keeps giving up.
   ///
   /// An in-use refusal during a handover is retried without counting against
-  /// StartPolicy::attempts or the first-failure wake.
+  /// StartPolicy::attempts or the first-failure wake. A start does not give up
+  /// while StartPolicy::waiting_for_console says the console is starting up.
   ///
   /// @param failure What is known about the failed attempt.
   /// @return Next::try_again for an in-use refusal while handover tries are
@@ -243,6 +269,9 @@ class StartPolicy {
   /// @brief Whether drops after streaming are reconnected; fixed at
   /// construction.
   const Reconnection reconnection_;
+  /// @brief How long a console this start woke is given; fixed at
+  /// construction.
+  const std::chrono::seconds waking_wait_;
   /// @brief Where a start stands: still starting, reconnecting after a drop
   /// or given up; whether the console was woken.
   StartLifecycle lifecycle_;
