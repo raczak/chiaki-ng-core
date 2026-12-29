@@ -195,7 +195,10 @@ auto ReconnectingLink::settled(Result result) -> Result {
   retire();
   rest_over_ =
       timing::Deadline::after(clock_, StartPolicy::rest_between_attempts);
-  watcher_.trying_again(policy_.attempt(), waking, progress_.played(), failure,
+  const bool still_waking =
+      waking || (woken_at_us_ && !progress_.played() && !heard_ready_);
+  watcher_.trying_again(policy_.attempt(), still_waking, progress_.played(),
+                        failure,
                         StartPolicy::rest_between_attempts);
   return {};
 }

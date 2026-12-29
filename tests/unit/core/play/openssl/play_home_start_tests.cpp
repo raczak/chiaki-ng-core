@@ -68,15 +68,15 @@ TEST_F(PlayHomeStartAgainstARefusingConsole,
   EXPECT_NE(console_.wakeups().front().find(
                 "user-credential:" + std::to_string(0x3a5f9c1eU) + "\n"),
             std::string::npos);
-  const auto waking =
-      std::ranges::count(progress_, play::ConnectStep::waking_console,
-                         &play::ConnectProgress::step);
-  EXPECT_EQ(waking, static_cast<std::ptrdiff_t>(waking_attempts_.size()));
   std::vector<std::uint32_t> seen_attempts;
   for (const auto& step : progress_)
     if (step.step == play::ConnectStep::waking_console)
       seen_attempts.push_back(step.attempt);
-  EXPECT_EQ(seen_attempts, waking_attempts_);
+  ASSERT_FALSE(seen_attempts.empty());
+  EXPECT_EQ(seen_attempts.front(), 2U);
+  EXPECT_EQ(seen_attempts.back(), last_attempt_);
+  EXPECT_EQ(seen_attempts.size(), last_attempt_ - 1U)
+      << "the console is reported waking for the whole wait";
 }
 
 TEST_F(PlayHomeStartAgainstARefusingConsole,

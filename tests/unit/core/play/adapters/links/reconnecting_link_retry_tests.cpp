@@ -103,6 +103,27 @@ TEST_F(ReconnectingLinkRetry, HoldsTheNextAttemptWhileTheConsoleSaysItWakes) {
   EXPECT_EQ(rig().script().opened(), 2U);
 }
 
+TEST(ReconnectingLinkAwake, WaitsForAConsoleThatIsOnButNotAcceptingYet) {
+  ReconnectingRig rig;
+  rig.watcher().says(play::ReconnectingLink::Watcher::Heard::ready);
+  ASSERT_TRUE(rig.link().start());
+  rig.current().fail(rp::StreamError::session_init_refused);
+  ASSERT_TRUE(rig.link().pump_once());
+  EXPECT_EQ(rig.sink().failures(), 0U);
+  ASSERT_TRUE(rig.link().pump_once());
+  EXPECT_EQ(rig.script().opened(), 2U);
+  for (int refusals = 0; refusals < 5; ++refusals) {
+    rig.current().fail(rp::StreamError::session_init_refused);
+    ASSERT_TRUE(rig.link().pump_once());
+    rig.clock().advance(play::StartPolicy::rest_between_attempts);
+    ASSERT_TRUE(rig.link().pump_once());
+  }
+  EXPECT_EQ(rig.sink().failures(), 0U);
+  EXPECT_EQ(rig.watcher().wakes(), 1U);
+  rig.current().stream();
+  EXPECT_EQ(rig.link().state(), rp::StreamState::streaming);
+}
+
 TEST_F(ReconnectingLinkRetry, OpensAtOnceWhenTheConsoleSaysItIsReady) {
   using Heard = play::ReconnectingLink::Watcher::Heard;
   rig().watcher().says(Heard::ready);

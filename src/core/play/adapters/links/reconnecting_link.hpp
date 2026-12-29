@@ -284,7 +284,8 @@ class ReconnectingLink final : public Link, private LinkEventSink {
     /// @brief Told another attempt is about to start.
     ///
     /// @param attempt The coming attempt, from 1.
-    /// @param woke Whether the console was woken first.
+    /// @param woke Whether the console was just woken, or is still waking from
+    ///     an earlier signal.
     /// @param reconnecting Whether an attempt had streamed before.
     /// @param failure Why the previous attempt ended.
     /// @param rest How long the link rests first.

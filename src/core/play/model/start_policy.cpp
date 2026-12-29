@@ -129,11 +129,27 @@ auto StartPolicy::waiting_for_network(const Failure& failure) noexcept -> bool {
 auto StartPolicy::waiting_for_console(Where where, const Failure& failure,
                                       std::chrono::seconds waking_wait) noexcept
     -> bool {
-  if (where != Where::home || !failure.waking_for ||
-      *failure.waking_for >= waking_wait || ended_on_purpose(failure))
+  if (where != Where::home || ended_on_purpose(failure) ||
+      failure.waking_for.value_or(std::chrono::microseconds{}) >= waking_wait)
     return false;
-  return failure.cause == EndReason::Cause::session_request_refused ||
-         worth_another_try(where, failure);
+  if (failure.cause == EndReason::Cause::session_request_refused) return true;
+  return failure.waking_for &&
+         (still_starting(failure) || worth_another_try(where, failure));
+}
+
+auto StartPolicy::still_starting(const Failure& failure) noexcept -> bool {
+  using Cause = EndReason::Cause;
+  if (!failure.cause) return false;
+  switch (*failure.cause) {
+    case Cause::session_request_truncated:
+    case Cause::control_connection_refused:
+    case Cause::control_refused:
+    case Cause::control_truncated:
+    case Cause::connection_lost:
+      return true;
+    default:
+      return false;
+  }
 }
 
 auto StartPolicy::dropped(const Failure& failure) noexcept -> bool {
@@ -193,6 +209,7 @@ auto StartPolicy::after(const Failure& failure) noexcept -> Next {
   const bool wake_again = refused && (counted - 1) % refused_wake_every == 0;
   ++attempt_;
   if (where_ != Where::home || !(first || wake_again)) return Next::try_again;
+  if (first && handover_used_ == 0) handover_left_ = handover_attempts;
   lifecycle_.wake();
   return Next::wake_then_try_again;
 }

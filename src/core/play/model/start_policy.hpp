@@ -172,19 +172,28 @@ class StartPolicy {
   /// @return `true` when the machine had been offline for less than
   ///     StartPolicy::offline_wait when the attempt failed.
   static auto waiting_for_network(const Failure& failure) noexcept -> bool;
-  /// @brief Whether a failed attempt found a console this start woke still
-  /// starting up.
+  /// @brief Whether a failed attempt found a console still starting up.
+  ///
+  /// A console can report itself awake before its Remote Play service accepts
+  /// sessions, so a refused session request counts even when this start has not
+  /// woken it.
   ///
   /// @param where Where the stream was started.
   /// @param failure The failed attempt.
   /// @param waking_wait How long a woken console is given.
-  /// @return `true` at home when the console was woken less than
-  ///     @p waking_wait before, and the failure is worth another
-  ///     try or the console refused the session request, which it can do until
-  ///     its Remote Play service is ready.
+  /// @return `true` at home until @p waking_wait has passed since the console
+  ///     was woken, when it refused the session request, the failure is worth
+  ///     another try, or, once woken, StartPolicy::still_starting holds.
   static auto waiting_for_console(Where where, const Failure& failure,
                                   std::chrono::seconds waking_wait) noexcept
       -> bool;
+  /// @brief Whether a woken console cut a connection short the way it does
+  /// while its Remote Play service is starting.
+  ///
+  /// @param failure The failed attempt.
+  /// @return `true` for a truncated or refused exchange, or a console that went
+  ///     silent.
+  static auto still_starting(const Failure& failure) noexcept -> bool;
   /// @brief Reports whether a failure is the kind another attempt can fix.
   ///
   /// @param where Where the stream was started.

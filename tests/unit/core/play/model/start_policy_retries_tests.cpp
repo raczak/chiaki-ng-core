@@ -79,7 +79,7 @@ TEST_F(StartPolicyRetries, WakesAgainWhenTheConsoleQuitRefusingTheRequest) {
 TEST_F(StartPolicyRetries, GivesUpAtHomeOnAFailureATryCannotFix) {
   for (const auto cause :
        {Cause::session_request_in_use, Cause::session_request_version_mismatch,
-        Cause::session_request_refused, Cause::login_pin_rejected,
+        Cause::login_pin_rejected,
         Cause::invalid_preferences, Cause::route_failed, Cause::pipeline_failed,
         Cause::control_refused, Cause::control_connection_refused}) {
     SCOPED_TRACE(testing::PrintToString(cause));
@@ -108,7 +108,7 @@ TEST_F(StartPolicyRetries, StaysGivenUpAfterAHopelessFailure) {
   StartPolicy stopped{Where::home};
   EXPECT_EQ(stopped.after(failed(Cause::control_timeout)),
             Next::wake_then_try_again);
-  EXPECT_EQ(stopped.after(failed(Cause::session_request_in_use)),
+  EXPECT_EQ(stopped.after(failed(Cause::session_request_version_mismatch)),
             Next::give_up);
   EXPECT_EQ(stopped.after(failed(Cause::control_timeout)), Next::give_up);
   EXPECT_EQ(stopped.attempt(), 2u);
@@ -464,7 +464,7 @@ TEST_F(StartPolicyWaking, KeepsTheCountedAttemptsWhenTheyOutlastTheWait) {
   EXPECT_EQ(policy.after(timeout), Next::give_up);
 }
 
-TEST_F(StartPolicyWaking, WaitsOutASessionRefusalOnlyFromAConsoleItWoke) {
+TEST_F(StartPolicyWaking, WaitsOutAConsoleThatIsNotAcceptingSessionsYet) {
   for (const auto reason :
        {Quit::session_request_unknown, Quit::remote_play_crashed}) {
     SCOPED_TRACE(testing::PrintToString(reason));
@@ -475,13 +475,40 @@ TEST_F(StartPolicyWaking, WaitsOutASessionRefusalOnlyFromAConsoleItWoke) {
     EXPECT_EQ(policy.after(waking(refusal, StartPolicy::default_waking_wait)),
               Next::give_up);
     StartPolicy awake{Where::home};
-    EXPECT_EQ(awake.after(refusal), Next::give_up);
+    EXPECT_EQ(awake.after(refusal), Next::wake_then_try_again);
+    EXPECT_EQ(awake.after(waking(refusal, just_before)), Next::try_again);
+    EXPECT_EQ(awake.after(waking(refusal, StartPolicy::default_waking_wait)),
+              Next::give_up);
   }
+}
+
+TEST_F(StartPolicyWaking, WaitsOutAWokenConsoleThatCutsConnectionsShort) {
+  for (const auto cause :
+       {Cause::session_request_truncated, Cause::control_connection_refused,
+        Cause::control_refused, Cause::control_truncated,
+        Cause::connection_lost}) {
+    SCOPED_TRACE(testing::PrintToString(cause));
+    auto policy = woken_policy();
+    EXPECT_EQ(policy.after(waking(failed(cause), just_before)),
+              Next::try_again);
+    StartPolicy awake{Where::home};
+    EXPECT_EQ(awake.after(failed(cause)), Next::give_up);
+  }
+}
+
+TEST_F(StartPolicyWaking, GivesAWokenConsoleAFewTriesToDropAnOldSession) {
+  auto policy = woken_policy();
+  const auto in_use = waking({.cause = Cause::session_request_in_use,
+                              .quit = Quit::console_in_use},
+                             just_before);
+  for (std::uint32_t tries = 0; tries < StartPolicy::handover_attempts; ++tries)
+    EXPECT_EQ(policy.after(in_use), Next::try_again);
+  EXPECT_EQ(policy.after(in_use), Next::give_up);
 }
 
 TEST_F(StartPolicyWaking, StillGivesUpOnWhatWaitingCannotFix) {
   for (const auto cause :
-       {Cause::session_request_in_use, Cause::session_request_version_mismatch,
+       {Cause::session_request_version_mismatch,
         Cause::login_pin_rejected, Cause::pipeline_failed}) {
     SCOPED_TRACE(testing::PrintToString(cause));
     auto policy = woken_policy();
