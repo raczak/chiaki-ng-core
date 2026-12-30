@@ -506,6 +506,77 @@ TEST_F(StartPolicyWaking, GivesAWokenConsoleAFewTriesToDropAnOldSession) {
   EXPECT_EQ(policy.after(in_use), Next::give_up);
 }
 
+class StartPolicyInUse : public StartPolicyRetries {
+ protected:
+  static auto in_use(std::chrono::microseconds since) -> StartPolicy::Failure {
+    return {.cause = Cause::session_request_in_use,
+            .quit = Quit::console_in_use,
+            .in_use_for = since};
+  }
+
+  static auto policy(Where where, play::ConsoleHandover handover =
+                                      play::ConsoleHandover::fresh)
+      -> StartPolicy {
+    return StartPolicy{where, handover, true, StartPolicy::default_waking_wait,
+                       wait};
+  }
+
+  static constexpr std::chrono::seconds wait{90};
+  static constexpr std::chrono::microseconds just_before =
+      wait - std::chrono::microseconds{1};
+};
+
+TEST_F(StartPolicyInUse, WaitsForTheSessionToCloseAsLongAsAsked) {
+  EXPECT_EQ(play::Preferences{}.in_use_wait, std::chrono::seconds{0});
+  for (const auto where : {Where::home, Where::internet}) {
+    SCOPED_TRACE(testing::PrintToString(where));
+    auto start = policy(where);
+    for (std::uint32_t tries = 0; tries < StartPolicy::home_attempts * 2;
+         ++tries) {
+      EXPECT_EQ(start.after(in_use(just_before)), Next::try_again);
+      EXPECT_EQ(start.rest(), StartPolicy::rest_while_in_use);
+    }
+    EXPECT_EQ(start.after(in_use(wait)), Next::give_up);
+  }
+  EXPECT_EQ(policy(Where::cloud).after(in_use(just_before)), Next::give_up);
+}
+
+TEST_F(StartPolicyInUse, TriesQuicklyFirstAfterItsOwnSession) {
+  auto start = policy(Where::home, play::ConsoleHandover::just_left);
+  for (std::uint32_t tries = 0; tries < StartPolicy::handover_attempts;
+       ++tries) {
+    EXPECT_EQ(start.after(in_use(std::chrono::seconds{2})), Next::try_again);
+    EXPECT_EQ(start.rest(), StartPolicy::rest_between_attempts);
+  }
+  EXPECT_EQ(start.after(in_use(std::chrono::seconds{14})), Next::try_again);
+  EXPECT_EQ(start.rest(), StartPolicy::rest_while_in_use);
+}
+
+TEST_F(StartPolicyInUse, KeepsEveryCountedAttemptForAfterwards) {
+  auto start = policy(Where::home);
+  for (int tries = 0; tries < 20; ++tries)
+    EXPECT_EQ(start.after(in_use(just_before)), Next::try_again);
+  EXPECT_EQ(start.after(failed(Cause::session_request_timeout)),
+            Next::wake_then_try_again);
+  EXPECT_EQ(start.rest(), StartPolicy::rest_between_attempts);
+}
+
+TEST_F(StartPolicyInUse, StopsWhenThePlayerLeaves) {
+  auto left = in_use(just_before);
+  left.left = true;
+  EXPECT_EQ(policy(Where::home).after(left), Next::give_up);
+}
+
+TEST_F(StartPolicyInUse, WaitsWhenAReconnectionFindsItsOldSessionOpen) {
+  auto start = policy(Where::home);
+  EXPECT_EQ(start.after({.cause = Cause::connection_lost,
+                         .played_for = std::chrono::seconds{300}}),
+            Next::wake_then_try_again);
+  for (int tries = 0; tries < 20; ++tries)
+    EXPECT_EQ(start.after(in_use(just_before)), Next::try_again);
+  EXPECT_EQ(start.after(in_use(wait)), Next::give_up);
+}
+
 TEST_F(StartPolicyWaking, StillGivesUpOnWhatWaitingCannotFix) {
   for (const auto cause :
        {Cause::session_request_version_mismatch,

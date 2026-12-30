@@ -268,6 +268,93 @@ TEST_F(ReconnectingLinkOffline,
   EXPECT_EQ(rig().sink().failures(), 0U);
 }
 
+/// A console that takes time to leave rest mode, accepts a session it is not
+/// ready to stream, then holds it for a minute after its client went away.
+class StubbornConsole {
+ public:
+  using Seconds = std::chrono::seconds;
+
+  explicit StubbornConsole(std::chrono::seconds in_use_wait)
+      : rig_(play::Where::home, in_use_wait) {}
+
+  /// Plays the start out; returns how long it took, or nothing on failure.
+  auto play() -> std::optional<Seconds> {
+    EXPECT_TRUE(rig_.link().start());
+    for (Seconds now{0}; now < Seconds{300}; now += Seconds{1}) {
+      if (attempts_ != rig_.script().opened()) {
+        attempts_ = rig_.script().opened();
+        if (answer(now)) return now;
+      }
+      if (!rig_.link().pump_once() || rig_.sink().failures() != 0)
+        return std::nullopt;
+      rig_.clock().advance(Seconds{1});
+    }
+    return std::nullopt;
+  }
+
+  auto rig() -> ReconnectingRig& { return rig_; }
+  auto refusals() const -> int { return refusals_; }
+  void already_awake_holding_until(Seconds until) { held_until_ = until; }
+
+ private:
+  auto answer(Seconds now) -> bool {
+    if (now < held_until_) {
+      ++refusals_;
+      rig_.current().fail(rp::StreamError::session_init_in_use);
+    } else if (held_until_ == Seconds{0} && now < ready_at) {
+      rig_.current().fail(rp::StreamError::session_init_timeout);
+    } else if (held_until_ == Seconds{0}) {
+      held_until_ = now + holds_for;
+      rig_.current().fail(rp::StreamError::ctrl_timeout);
+    } else {
+      rig_.current().stream();
+      return true;
+    }
+    return false;
+  }
+
+  static constexpr Seconds ready_at{25};
+  static constexpr Seconds holds_for{60};
+
+  ReconnectingRig rig_;
+  unsigned attempts_{};
+  Seconds held_until_{0};
+  int refusals_{};
+};
+
+TEST(ReconnectingLinkInUse, OnePressOutlastsTheSessionItLeftHalfOpen) {
+  StubbornConsole console{std::chrono::seconds{90}};
+  const auto took = console.play();
+  ASSERT_TRUE(took);
+  EXPECT_LE(*took, std::chrono::seconds{95});
+  EXPECT_GT(console.refusals(), 6);
+  EXPECT_EQ(console.rig().sink().failures(), 0U);
+}
+
+TEST(ReconnectingLinkInUse, GivesUpHalfWayWithoutTheWait) {
+  StubbornConsole console{std::chrono::seconds{0}};
+  EXPECT_FALSE(console.play());
+}
+
+TEST(ReconnectingLinkInUse, ASecondPressWaitsForTheFirstOnesSession) {
+  StubbornConsole console{std::chrono::seconds{90}};
+  console.already_awake_holding_until(std::chrono::seconds{58});
+  const auto took = console.play();
+  ASSERT_TRUE(took);
+  EXPECT_LE(*took, std::chrono::seconds{65});
+  EXPECT_EQ(console.rig().watcher().wakes(), 0U);
+}
+
+TEST(ReconnectingLinkInUse, TellsAnotherPlayerApartInTheEnd) {
+  StubbornConsole console{std::chrono::seconds{90}};
+  console.already_awake_holding_until(std::chrono::seconds{3600});
+  EXPECT_FALSE(console.play());
+  EXPECT_EQ(console.rig().sink().failures(), 1U);
+  ASSERT_TRUE(console.rig().link().failure());
+  EXPECT_EQ(console.rig().link().failure()->result(),
+            rp::StreamError::session_init_in_use);
+}
+
 TEST(ReconnectingLinkGivingUp, ReleasesAFailureNotWorthAnotherTry) {
   ReconnectingRig rig;
   ASSERT_TRUE(rig.link().start());

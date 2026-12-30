@@ -181,10 +181,13 @@ class Sink final : public libchiaking::play::LinkEventSink {
 
 class Rig {
  public:
-  explicit Rig(libchiaking::play::Where where = libchiaking::play::Where::home)
+  explicit Rig(libchiaking::play::Where where = libchiaking::play::Where::home,
+               std::chrono::seconds in_use_wait = {})
       : link_(
             where, [this] { return open(); }, stop_, clock_,
-            LiveProviders::threading(), watcher_) {
+            LiveProviders::threading(), watcher_,
+            libchiaking::play::ConsoleHandover::fresh, true,
+            libchiaking::play::StartPolicy::default_waking_wait, in_use_wait) {
     link_.set_event_sink(sink_);
   }
 

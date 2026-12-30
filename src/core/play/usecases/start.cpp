@@ -170,7 +170,8 @@ auto Start::on_console(std::shared_ptr<users::PsUser> player,
   auto link = std::make_unique<ReconnectingLink>(
       Where::home, std::move(opener), stop, platform_.clock(),
       platform_.threading(), playing->link_watcher(), preferences.handover,
-      preferences.reconnect_after_drop, preferences.waking_wait);
+      preferences.reconnect_after_drop, preferences.waking_wait,
+      preferences.in_use_wait);
   return seated(std::move(playing),
                 opening(Where::home, std::move(player), std::move(console),
                         std::nullopt, std::move(link), stop, media, events,
@@ -230,7 +231,8 @@ auto Start::over_internet(
   auto link = std::make_unique<ReconnectingLink>(
       Where::internet, std::move(opener), stop, platform_.clock(),
       platform_.threading(), playing->link_watcher(), preferences.handover,
-      preferences.reconnect_after_drop);
+      preferences.reconnect_after_drop, preferences.waking_wait,
+      preferences.in_use_wait);
   return seated(std::move(playing),
                 opening(Where::internet, std::move(player), std::move(console),
                         std::nullopt, std::move(link), stop, media, events,

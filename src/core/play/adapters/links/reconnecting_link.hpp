@@ -309,12 +309,15 @@ class ReconnectingLink final : public Link, private LinkEventSink {
   ///     with the same console.
   /// @param reconnect Whether a drop after streaming is reconnected.
   /// @param waking_wait How long a home start keeps trying a console it woke.
+  /// @param in_use_wait How long a start keeps trying a console that reports
+  ///     Remote Play in use.
   ReconnectingLink(
       Where where, Opener opener, platform::StopSource stop,
       const platform::ClockProvider& clock,
       platform::ThreadingProvider& threading, Watcher& watcher,
       ConsoleHandover handover = ConsoleHandover::fresh, bool reconnect = true,
-      std::chrono::seconds waking_wait = StartPolicy::default_waking_wait);
+      std::chrono::seconds waking_wait = StartPolicy::default_waking_wait,
+      std::chrono::seconds in_use_wait = {});
   /// @brief Releases the current attempt.
   ~ReconnectingLink() override;
 
@@ -556,6 +559,9 @@ class ReconnectingLink final : public Link, private LinkEventSink {
   /// @brief When this link first woke the console, in monotonic
   /// microseconds; empty until it does.
   std::optional<std::uint64_t> woken_at_us_{};
+  /// @brief When the console first reported Remote Play in use, in a run of
+  /// such answers, in monotonic microseconds; empty outside one.
+  std::optional<std::uint64_t> in_use_since_us_{};
   /// @brief Decides whether the next attempt may open now.
   ///
   /// While a console this link woke says it is still waking, the next attempt

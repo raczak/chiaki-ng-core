@@ -1060,6 +1060,13 @@ struct Preferences {
   /// take longer to leave rest mode than the usual tries last, and zero
   /// leaves only those.
   std::chrono::seconds waking_wait{60};
+  /// @brief How long a home or internet start keeps trying a console that
+  /// reports Remote Play as already in use, counted from its first such
+  /// answer; used by Play::start_on_console and Play::start_over_internet.
+  /// A console holds a session whose client went away, such as one it
+  /// accepted while still starting, for about a minute. Zero leaves only the
+  /// few tries a ConsoleHandover::just_left start or a woken console gets.
+  std::chrono::seconds in_use_wait{0};
 
   /// @brief Compares every part.
   friend auto operator==(const Preferences&, const Preferences&) noexcept

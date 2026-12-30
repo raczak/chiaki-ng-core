@@ -86,15 +86,24 @@ auto StartPolicy::run_attempts(Where where) noexcept -> std::uint32_t {
   return where == Where::home ? home_attempts - 1 : reconnect_attempts;
 }
 
-auto StartPolicy::next_in_run(const Failure& failure) noexcept -> Next {
-  if (!failure.left &&
-      failure.cause == EndReason::Cause::session_request_in_use &&
-      handover_left_ > 0) {
+auto StartPolicy::waits_out_session(const Failure& failure) noexcept -> bool {
+  if (failure.left ||
+      failure.cause != EndReason::Cause::session_request_in_use)
+    return false;
+  if (handover_left_ > 0) {
     --handover_left_;
-    ++handover_used_;
-    ++attempt_;
-    return Next::try_again;
+  } else if (failure.in_use_for && *failure.in_use_for < in_use_wait_) {
+    rest_ = rest_while_in_use;
+  } else {
+    return false;
   }
+  ++handover_used_;
+  ++attempt_;
+  return true;
+}
+
+auto StartPolicy::next_in_run(const Failure& failure) noexcept -> Next {
+  if (waits_out_session(failure)) return Next::try_again;
   if (!(dropped(failure) || worth_another_try(where_, failure))) {
     lifecycle_.give_up();
     return Next::give_up;
@@ -173,6 +182,7 @@ auto StartPolicy::dropped(const Failure& failure) noexcept -> bool {
 }
 
 auto StartPolicy::after(const Failure& failure) noexcept -> Next {
+  rest_ = rest_between_attempts;
   if (!lifecycle_.finished() && failure.played_for) {
     if (reconnection_ == Reconnection::refused ||
         !(dropped(failure) || worth_another_try(where_, failure))) {
@@ -187,13 +197,8 @@ auto StartPolicy::after(const Failure& failure) noexcept -> Next {
     }
   }
   if (lifecycle_.reconnecting()) return next_in_run(failure);
-  if (!lifecycle_.finished() && !failure.left && handover_left_ > 0 &&
-      failure.cause == EndReason::Cause::session_request_in_use) {
-    --handover_left_;
-    ++handover_used_;
-    ++attempt_;
+  if (!lifecycle_.finished() && waits_out_session(failure))
     return Next::try_again;
-  }
   const auto counted = attempt_ - handover_used_;
   if (lifecycle_.finished() ||
       (!waiting_for_console(where_, failure, waking_wait_) &&

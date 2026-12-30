@@ -55,13 +55,14 @@ ReconnectingLink::ReconnectingLink(Where where, Opener opener,
                                    platform::ThreadingProvider& threading,
                                    Watcher& watcher, ConsoleHandover handover,
                                    bool reconnect,
-                                   std::chrono::seconds waking_wait)
+                                   std::chrono::seconds waking_wait,
+                                   std::chrono::seconds in_use_wait)
     : Link(Venue::of(where, std::nullopt)),
       opener_(std::move(opener)),
       stop_(std::move(stop)),
       clock_(clock),
       watcher_(watcher),
-      policy_(where, handover, reconnect, waking_wait),
+      policy_(where, handover, reconnect, waking_wait, in_use_wait),
       mutex_(threading),
       woken_(threading, clock) {}
 
@@ -183,6 +184,12 @@ auto ReconnectingLink::settled(Result result) -> Result {
     failure.since_trouble = std::chrono::microseconds{now - *trouble};
   if (woken_at_us_ && !progress_.played() && now >= *woken_at_us_)
     failure.waking_for = std::chrono::microseconds{now - *woken_at_us_};
+  if (failure.cause != EndReason::Cause::session_request_in_use) {
+    in_use_since_us_.reset();
+  } else {
+    if (!in_use_since_us_ || now < *in_use_since_us_) in_use_since_us_ = now;
+    failure.in_use_for = std::chrono::microseconds{now - *in_use_since_us_};
+  }
   const auto next = policy_.after(failure);
   const bool waking = next == StartPolicy::Next::wake_then_try_again;
   if (next == StartPolicy::Next::give_up ||
@@ -193,13 +200,11 @@ auto ReconnectingLink::settled(Result result) -> Result {
   if (waking && !woken_at_us_) woken_at_us_ = now;
   held_.clear();
   retire();
-  rest_over_ =
-      timing::Deadline::after(clock_, StartPolicy::rest_between_attempts);
+  rest_over_ = timing::Deadline::after(clock_, policy_.rest());
   const bool still_waking =
       waking || (woken_at_us_ && !progress_.played() && !heard_ready_);
   watcher_.trying_again(policy_.attempt(), still_waking, progress_.played(),
-                        failure,
-                        StartPolicy::rest_between_attempts);
+                        failure, policy_.rest());
   return {};
 }
 

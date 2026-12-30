@@ -62,6 +62,9 @@ class StartPolicy {
     /// @brief How long before the failure this start first woke the console,
     /// empty when it did not wake it or has streamed since.
     std::optional<std::chrono::microseconds> waking_for{};
+    /// @brief How long the console has reported Remote Play in use, from the
+    /// first such answer in a row; empty when this attempt ended otherwise.
+    std::optional<std::chrono::microseconds> in_use_for{};
   };
 
   /// @brief What to do after a failed attempt.
@@ -93,6 +96,9 @@ class StartPolicy {
   /// while a console still closing this client's last session reports Remote
   /// Play in use.
   static constexpr std::uint32_t handover_attempts = 6;
+  /// @brief How long to rest between tries once the handover tries are spent
+  /// and the console still reports Remote Play in use.
+  static constexpr std::chrono::seconds rest_while_in_use{5};
   /// @brief Reconnections an internet stream gets after it drops for a
   /// network reason, StartPolicy::run_attempts; counted afresh only once a
   /// reconnection has streamed for StartPolicy::settled_play, so a link that
@@ -124,10 +130,14 @@ class StartPolicy {
   /// @param reconnect Whether a drop after streaming is reconnected.
   /// @param waking_wait How long a home start keeps trying a console it woke;
   ///     zero leaves only the counted attempts.
+  /// @param in_use_wait How long a home or internet start keeps trying a
+  ///     console that reports Remote Play in use, measured by
+  ///     Failure::in_use_for; zero leaves only the handover tries.
   explicit StartPolicy(
       Where where, ConsoleHandover handover = ConsoleHandover::fresh,
       bool reconnect = true,
-      std::chrono::seconds waking_wait = default_waking_wait) noexcept
+      std::chrono::seconds waking_wait = default_waking_wait,
+      std::chrono::seconds in_use_wait = {}) noexcept
       : where_(where),
         handover_left_(where != Where::cloud &&
                                handover == ConsoleHandover::just_left
@@ -136,7 +146,9 @@ class StartPolicy {
         reconnection_(reconnect && where != Where::cloud
                           ? Reconnection::allowed
                           : Reconnection::refused),
-        waking_wait_(waking_wait) {}
+        waking_wait_(waking_wait),
+        in_use_wait_(where != Where::cloud ? in_use_wait
+                                           : std::chrono::seconds{}) {}
 
   /// @brief Decides whether a start may begin at all.
   ///
@@ -260,6 +272,11 @@ class StartPolicy {
       -> bool {
     return waking_for < waking_wait_;
   }
+  /// @brief How long to rest before the attempt StartPolicy::after asked for.
+  ///
+  /// @return StartPolicy::rest_while_in_use when only the in-use wait keeps
+  ///     the start going, otherwise StartPolicy::rest_between_attempts.
+  auto rest() const noexcept -> std::chrono::seconds { return rest_; }
   /// @brief Reads the number of the current attempt.
   ///
   /// @return 1 for the first attempt, counting up with each retry, handover
@@ -289,6 +306,11 @@ class StartPolicy {
   /// @brief How long a console this start woke is given; fixed at
   /// construction.
   const std::chrono::seconds waking_wait_;
+  /// @brief How long a console that reports Remote Play in use is given;
+  /// fixed at construction.
+  const std::chrono::seconds in_use_wait_;
+  /// @brief The rest before the next attempt.
+  std::chrono::seconds rest_{rest_between_attempts};
   /// @brief Where a start stands: still starting, reconnecting after a drop
   /// or given up; whether the console was woken.
   StartLifecycle lifecycle_;
@@ -296,6 +318,14 @@ class StartPolicy {
   std::uint32_t run_left_{};
   /// @brief Reconnections tried in the current run.
   std::uint32_t run_tries_{};
+
+  /// @brief Spends a try on a console that reports Remote Play in use.
+  ///
+  /// @param failure What is known about the end.
+  /// @return `true` when the attempt was refused for that reason and is worth
+  ///     repeating: while handover tries are left, then until the in-use wait
+  ///     is over. Such a try never counts against StartPolicy::attempts.
+  auto waits_out_session(const Failure& failure) noexcept -> bool;
 
   /// @brief Decides the next step inside a run of reconnections.
   ///
