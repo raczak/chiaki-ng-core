@@ -271,8 +271,9 @@ class ReconnectingLink final : public Link, private LinkEventSink {
       /// @brief It is ready for a session.
       ready,
     };
-    /// @brief Listens for the console the link woke; called on every step of a
-    /// rest that follows a wake, so it must not block.
+    /// @brief Listens for the console; called on every step of a first attempt
+    /// that has no answer yet and of a rest that follows a wake, so it must not
+    /// block.
     ///
     /// @return What it last said; Heard::nothing unless overridden.
     virtual auto hear_console() -> Heard { return Heard::nothing; }
@@ -573,6 +574,21 @@ class ReconnectingLink final : public Link, private LinkEventSink {
   /// @return `true` to open the next attempt.
   auto rested() -> bool;
 
+  /// @brief Reports whether the running attempt may be knocking on a console
+  /// in rest mode, which is worth listening for.
+  ///
+  /// @return `true` at home until an attempt gets past its session request, the
+  ///     console is woken or it says it is on.
+  auto listening() const noexcept -> bool;
+  /// @brief Gives up a running attempt on a console that says it is in rest
+  /// mode, and wakes it right away rather than when the attempt times out.
+  ///
+  /// @return `true` when the attempt was given up.
+  auto woke_sleeper() -> bool;
+
+  /// @brief Whether a console in rest mode could not be woken, so the attempts
+  /// are left to run.
+  bool wake_refused_{};
   /// @brief Whether the console said it was ready and an attempt was opened for
   /// it.
   bool heard_ready_{};

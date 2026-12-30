@@ -161,6 +161,30 @@ auto StartPolicy::still_starting(const Failure& failure) noexcept -> bool {
   }
 }
 
+auto StartPolicy::turned_away(const Failure& failure) noexcept -> bool {
+  return failure.cause ==
+             EndReason::Cause::session_request_connection_refused ||
+         failure.cause == EndReason::Cause::session_request_refused;
+}
+
+auto StartPolicy::rest_once_ready(const Failure& failure) noexcept
+    -> std::chrono::milliseconds {
+  if (!turned_away(failure) || lifecycle_.reconnecting() ||
+      answered_ >= answered_rests)
+    return rest_;
+  ++answered_;
+  return rest_after_answer;
+}
+
+auto StartPolicy::found_resting() noexcept -> bool {
+  if (!may_wake()) return false;
+  rest_ = rest_between_attempts;
+  handover_left_ = handover_attempts;
+  ++attempt_;
+  lifecycle_.wake();
+  return true;
+}
+
 auto StartPolicy::dropped(const Failure& failure) noexcept -> bool {
   using Cause = EndReason::Cause;
   if (failure.left) return false;

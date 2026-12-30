@@ -200,11 +200,14 @@ auto ReconnectingLink::settled(Result result) -> Result {
   if (waking && !woken_at_us_) woken_at_us_ = now;
   held_.clear();
   retire();
-  rest_over_ = timing::Deadline::after(clock_, policy_.rest());
+  const auto rest =
+      heard_ready_ ? policy_.rest_once_ready(failure)
+                   : std::chrono::milliseconds{policy_.rest()};
+  rest_over_ = timing::Deadline::after(clock_, rest);
   const bool still_waking =
       waking || (woken_at_us_ && !progress_.played() && !heard_ready_);
   watcher_.trying_again(policy_.attempt(), still_waking, progress_.played(),
-                        failure, policy_.rest());
+                        failure, rest);
   return {};
 }
 
@@ -260,12 +263,42 @@ auto ReconnectingLink::start() -> Result {
 }
 
 auto ReconnectingLink::pump_once() -> Result {
-  if (link_) return settled(link_->pump_once());
+  if (link_) return woke_sleeper() ? Result{} : settled(link_->pump_once());
   if (!between_attempts())
     return unexpected(net::protocol::remote_play::StreamError::invalid_state);
   if (stop_.stop_requested()) return halted();
   if (!rested()) return {};
   return open_next();
+}
+
+auto ReconnectingLink::listening() const noexcept -> bool {
+  return link_ && policy_.may_wake() && !heard_ready_ && !wake_refused_ &&
+         progress_.stage() == reconnection::Stage::attempting &&
+         link_->state() ==
+             net::protocol::remote_play::StreamState::establishing_route;
+}
+
+auto ReconnectingLink::woke_sleeper() -> bool {
+  if (!listening()) return false;
+  const auto heard = watcher_.hear_console();
+  if (heard == Watcher::Heard::ready) heard_ready_ = true;
+  if (heard != Watcher::Heard::waking || stop_.stop_requested() ||
+      watcher_.leaving())
+    return false;
+  if (!watcher_.wake_console()) {
+    wake_refused_ = true;
+    return false;
+  }
+  if (!policy_.found_resting()) return false;
+  woken_at_us_ = clock_.now_microseconds();
+  held_.clear();
+  retire();
+  const std::chrono::milliseconds rest{policy_.rest()};
+  rest_over_ = timing::Deadline::after(clock_, rest);
+  StartPolicy::Failure asleep;
+  asleep.waking_for = std::chrono::microseconds{0};
+  watcher_.trying_again(policy_.attempt(), true, false, asleep, rest);
+  return true;
 }
 
 auto ReconnectingLink::rested() -> bool {
@@ -289,7 +322,8 @@ auto ReconnectingLink::rested() -> bool {
 }
 
 auto ReconnectingLink::wait(std::chrono::milliseconds timeout) -> Result {
-  if (link_) return link_->wait(timeout);
+  if (link_)
+    return link_->wait(listening() ? std::min(timeout, listen_step) : timeout);
   if (!between_attempts() || timeout.count() <= 0) return {};
   auto remaining = std::chrono::floor<std::chrono::milliseconds>(
       rest_over_.remaining(timing::Deadline::now(clock_))

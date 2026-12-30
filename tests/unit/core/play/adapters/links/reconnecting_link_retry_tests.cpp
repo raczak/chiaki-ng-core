@@ -355,6 +355,207 @@ TEST(ReconnectingLinkInUse, TellsAnotherPlayerApartInTheEnd) {
             rp::StreamError::session_init_in_use);
 }
 
+TEST(ReconnectingLinkHearing, WakesASleeperWithoutWaitingForTheTimeout) {
+  using Heard = play::ReconnectingLink::Watcher::Heard;
+  ReconnectingRig rig;
+  ASSERT_TRUE(rig.link().start());
+  ASSERT_TRUE(rig.link().pump_once());
+  EXPECT_EQ(rig.watcher().wakes(), 0U);
+  rig.watcher().says(Heard::waking);
+  ASSERT_TRUE(rig.link().pump_once());
+  EXPECT_EQ(rig.watcher().wakes(), 1U);
+  EXPECT_EQ(rig.script().stopped(), 1U);
+  ASSERT_EQ(rig.watcher().tries().size(), 1U);
+  EXPECT_TRUE(rig.watcher().tries()[0].woke);
+  EXPECT_EQ(rig.watcher().tries()[0].attempt, 2U);
+  for (int second = 0; second < 25; ++second) {
+    rig.clock().advance(std::chrono::seconds{1});
+    ASSERT_TRUE(rig.link().pump_once());
+  }
+  EXPECT_EQ(rig.script().opened(), 1U) << "nothing knocks while it wakes";
+  rig.watcher().says(Heard::ready);
+  ASSERT_TRUE(rig.link().pump_once());
+  EXPECT_EQ(rig.script().opened(), 2U);
+  EXPECT_EQ(rig.watcher().wakes(), 1U);
+  rig.current().stream();
+  EXPECT_EQ(rig.sink().failures(), 0U);
+}
+
+TEST(ReconnectingLinkHearing, LeavesAnAttemptRunningOnAConsoleThatIsOn) {
+  using Heard = play::ReconnectingLink::Watcher::Heard;
+  ReconnectingRig rig;
+  rig.watcher().says(Heard::ready);
+  ASSERT_TRUE(rig.link().start());
+  ASSERT_TRUE(rig.link().pump_once());
+  ASSERT_TRUE(rig.link().pump_once());
+  EXPECT_EQ(rig.watcher().listened(), 1U) << "one answer is enough";
+  EXPECT_EQ(rig.watcher().wakes(), 0U);
+  EXPECT_EQ(rig.script().opened(), 1U);
+}
+
+TEST(ReconnectingLinkHearing, KeepsTheAttemptWhenTheConsoleCannotBeWoken) {
+  using Heard = play::ReconnectingLink::Watcher::Heard;
+  ReconnectingRig rig;
+  rig.watcher().refuse_to_wake();
+  rig.watcher().says(Heard::waking);
+  ASSERT_TRUE(rig.link().start());
+  ASSERT_TRUE(rig.link().pump_once());
+  ASSERT_TRUE(rig.link().pump_once());
+  EXPECT_EQ(rig.watcher().wakes(), 1U);
+  EXPECT_EQ(rig.script().stopped(), 0U);
+  EXPECT_EQ(rig.sink().failures(), 0U);
+}
+
+TEST(ReconnectingLinkHearing, NeverListensUnderAStream) {
+  using Heard = play::ReconnectingLink::Watcher::Heard;
+  ReconnectingRig rig;
+  ASSERT_TRUE(rig.link().start());
+  rig.current().stream();
+  rig.watcher().says(Heard::waking);
+  ASSERT_TRUE(rig.link().pump_once());
+  EXPECT_EQ(rig.watcher().listened(), 0U);
+  EXPECT_EQ(rig.watcher().wakes(), 0U);
+}
+
+TEST(ReconnectingLinkHearing, LeavesAnInternetStartAlone) {
+  ReconnectingRig rig{play::Where::internet};
+  rig.watcher().says(play::ReconnectingLink::Watcher::Heard::waking);
+  ASSERT_TRUE(rig.link().start());
+  ASSERT_TRUE(rig.link().pump_once());
+  EXPECT_EQ(rig.watcher().listened(), 0U);
+  EXPECT_EQ(rig.script().stopped(), 0U);
+}
+
+TEST(ReconnectingLinkHearing, KnocksAgainSoonWhenAReadyConsoleTurnsItAway) {
+  using Heard = play::ReconnectingLink::Watcher::Heard;
+  ReconnectingRig rig;
+  rig.watcher().says(Heard::ready);
+  ASSERT_TRUE(rig.link().start());
+  ASSERT_TRUE(rig.link().pump_once());
+  for (std::uint32_t knock = 0; knock < play::StartPolicy::answered_rests;
+       ++knock) {
+    SCOPED_TRACE(knock);
+    rig.current().fail(rp::StreamError::session_init_refused);
+    ASSERT_TRUE(rig.link().pump_once());
+    ASSERT_EQ(rig.watcher().tries().back().rest,
+              play::StartPolicy::rest_after_answer);
+    rig.clock().advance(play::StartPolicy::rest_after_answer);
+    ASSERT_TRUE(rig.link().pump_once());
+    ASSERT_EQ(rig.script().opened(), knock + 2);
+  }
+  rig.current().fail(rp::StreamError::session_init_refused);
+  ASSERT_TRUE(rig.link().pump_once());
+  EXPECT_EQ(rig.watcher().tries().back().rest,
+            play::StartPolicy::rest_between_attempts);
+  EXPECT_EQ(rig.sink().failures(), 0U);
+}
+
+/// A PS5 leaving rest mode as one was measured: its control port opens 12
+/// seconds before Remote Play can stream and before it says it is on. A
+/// session taken in between never streams and is held for a minute. While the
+/// port is closed nothing answers, so a try lasts the whole phase timeout.
+class MeasuredConsole {
+ public:
+  using Millis = std::chrono::milliseconds;
+  using Heard = play::ReconnectingLink::Watcher::Heard;
+
+  enum class Discovery : std::uint8_t { heard, mute };
+
+  MeasuredConsole(Discovery discovery, bool awake)
+      : discovery_(discovery),
+        rig_(play::Where::home, std::chrono::seconds{90}) {
+    if (awake) woken_at_ = Millis{-60'000};
+  }
+
+  /// Plays the start out; returns when the picture came, or nothing.
+  auto play() -> std::optional<Millis> {
+    speak();
+    EXPECT_TRUE(rig_.link().start());
+    for (; now_ < Millis{300'000}; now_ += step) {
+      speak();
+      if (attempts_ != rig_.script().opened()) {
+        attempts_ = rig_.script().opened();
+        opened_at_ = now_;
+      }
+      if (rig_.script().stopped() < attempts_ && answer()) return now_;
+      if (!rig_.link().pump_once() || rig_.sink().failures() != 0)
+        return std::nullopt;
+      if (!woken_at_ && rig_.watcher().wakes() != 0) woken_at_ = now_;
+      rig_.clock().advance(step);
+    }
+    return std::nullopt;
+  }
+
+  auto tries() const -> unsigned { return attempts_; }
+
+ private:
+  auto since_wake() const -> std::optional<Millis> {
+    return woken_at_ ? std::optional{now_ - *woken_at_} : std::nullopt;
+  }
+  void speak() {
+    if (discovery_ == Discovery::mute) return;
+    const auto awake = since_wake();
+    rig_.watcher().says(awake && *awake >= ready ? Heard::ready
+                                                 : Heard::waking);
+  }
+  auto answer() -> bool {
+    const auto awake = since_wake();
+    if (!awake || *awake < port_open) {
+      if (now_ - opened_at_ >= phase_timeout)
+        rig_.current().fail(rp::StreamError::session_init_timeout);
+      return false;
+    }
+    if (now_ < held_until_) {
+      rig_.current().fail(rp::StreamError::session_init_in_use);
+      return false;
+    }
+    if (*awake >= ready) {
+      rig_.current().stream();
+      return true;
+    }
+    held_until_ = now_ + holds_for;
+    rig_.current().fail(rp::StreamError::ctrl_timeout);
+    return false;
+  }
+
+  static constexpr Millis step{100};
+  static constexpr Millis phase_timeout{5'000};
+  static constexpr Millis port_open{12'000};
+  static constexpr Millis ready{24'000};
+  static constexpr Millis holds_for{60'000};
+
+  Discovery discovery_;
+  ReconnectingRig rig_;
+  Millis now_{0};
+  Millis opened_at_{0};
+  Millis held_until_{-1};
+  std::optional<Millis> woken_at_;
+  unsigned attempts_{};
+};
+
+TEST(ReconnectingLinkMeasuredWake, PlaysTheMomentAHeardConsoleIsReady) {
+  MeasuredConsole console{MeasuredConsole::Discovery::heard, false};
+  const auto took = console.play();
+  ASSERT_TRUE(took);
+  EXPECT_LE(*took, std::chrono::milliseconds{24'500});
+  EXPECT_EQ(console.tries(), 2U);
+}
+
+TEST(ReconnectingLinkMeasuredWake, StillPlaysWhenDiscoveryIsMute) {
+  MeasuredConsole console{MeasuredConsole::Discovery::mute, false};
+  const auto took = console.play();
+  ASSERT_TRUE(took);
+  EXPECT_LE(*took, std::chrono::milliseconds{95'000});
+}
+
+TEST(ReconnectingLinkMeasuredWake, PlaysAtOnceOnAConsoleAlreadyOn) {
+  MeasuredConsole console{MeasuredConsole::Discovery::heard, true};
+  const auto took = console.play();
+  ASSERT_TRUE(took);
+  EXPECT_LE(*took, std::chrono::milliseconds{100});
+  EXPECT_EQ(console.tries(), 1U);
+}
+
 TEST(ReconnectingLinkGivingUp, ReleasesAFailureNotWorthAnotherTry) {
   ReconnectingRig rig;
   ASSERT_TRUE(rig.link().start());

@@ -99,6 +99,13 @@ class StartPolicy {
   /// @brief How long to rest between tries once the handover tries are spent
   /// and the console still reports Remote Play in use.
   static constexpr std::chrono::seconds rest_while_in_use{5};
+  /// @brief How long to rest after a console that says it is switched on
+  /// turned an attempt away at once: such an answer costs nothing and opens no
+  /// session, so asking again soon catches the moment it accepts.
+  static constexpr std::chrono::milliseconds rest_after_answer{500};
+  /// @brief How many rests of StartPolicy::rest_after_answer a start gets
+  /// before it falls back to StartPolicy::rest_between_attempts.
+  static constexpr std::uint32_t answered_rests = 20;
   /// @brief Reconnections an internet stream gets after it drops for a
   /// network reason, StartPolicy::run_attempts; counted afresh only once a
   /// reconnection has streamed for StartPolicy::settled_play, so a link that
@@ -277,6 +284,34 @@ class StartPolicy {
   /// @return StartPolicy::rest_while_in_use when only the in-use wait keeps
   ///     the start going, otherwise StartPolicy::rest_between_attempts.
   auto rest() const noexcept -> std::chrono::seconds { return rest_; }
+  /// @brief How long to rest when the console itself said it is switched on.
+  ///
+  /// @param failure Why the last attempt ended.
+  /// @return StartPolicy::rest_after_answer while the console answers by
+  ///     turning attempts away, at most StartPolicy::answered_rests times;
+  ///     otherwise StartPolicy::rest.
+  auto rest_once_ready(const Failure& failure) noexcept
+      -> std::chrono::milliseconds;
+  /// @brief Reports whether the console answered an attempt at once, without
+  /// opening a session.
+  ///
+  /// @param failure Why the attempt ended.
+  /// @return `true` for a refused connection or a refused session request.
+  static auto turned_away(const Failure& failure) noexcept -> bool;
+  /// @brief Reports whether hearing the console say it rests would change what
+  /// this start does.
+  ///
+  /// @return `true` at home, before the console was woken and while the start
+  ///     stands.
+  auto may_wake() const noexcept -> bool {
+    return where_ == Where::home && !lifecycle_.finished() &&
+           !lifecycle_.reconnecting() && !lifecycle_.woken();
+  }
+  /// @brief Drops the current attempt because the console said it is in rest
+  /// mode, and counts the next, which follows a wake-up.
+  ///
+  /// @return StartPolicy::may_wake; `false` leaves the attempt running.
+  auto found_resting() noexcept -> bool;
   /// @brief Reads the number of the current attempt.
   ///
   /// @return 1 for the first attempt, counting up with each retry, handover
@@ -318,6 +353,8 @@ class StartPolicy {
   std::uint32_t run_left_{};
   /// @brief Reconnections tried in the current run.
   std::uint32_t run_tries_{};
+  /// @brief Rests of StartPolicy::rest_after_answer taken.
+  std::uint32_t answered_{};
 
   /// @brief Spends a try on a console that reports Remote Play in use.
   ///
